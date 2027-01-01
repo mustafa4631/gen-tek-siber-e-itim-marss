@@ -17,6 +17,7 @@ import {
 import { Kahramanmaras3DMap } from './components/Kahramanmaras3DMap';
 import { AddTrainingModal } from './components/AddTrainingModal';
 import { GenctekInfoModal } from './components/GenctekInfoModal';
+import { InfoSection } from './components/InfoSection';
 import highSchoolsRaw from './data/kahramanmaras-highschools.json';
 import { KAHRAMANMARAS_DISTRICTS } from './data/kahramanmaras';
 import { HighSchool, TrainingSession } from './types';
@@ -638,7 +639,7 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex-1 space-y-2 overflow-y-auto p-3">
+          <div className="max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-3 lg:max-h-none">
             {filteredSchools.length === 0 ? (
               <div className="flex h-48 flex-col items-center justify-center text-center text-xs text-slate-400">
                 <School className="mb-2 h-7 w-7 text-slate-300" />
@@ -683,6 +684,8 @@ export function App() {
           </div>
         </aside>
       </main>
+
+      <InfoSection />
 
       {/* Footer */}
       <footer className="border-t border-slate-200 bg-white py-3 text-center text-xs text-slate-500">
