@@ -86,6 +86,59 @@ function computeProjection() {
 
 const PROJECTION = computeProjection();
 
+const CAMERA_FOV = 40;
+const MAX_CAMERA_DISTANCE = 32;
+
+// Closest view that shows the whole province without cutting off a district.
+// Leaves room for the legend at the top of the map.
+function getProvinceView(width: number, height: number, topDown: boolean) {
+  const dir = new THREE.Vector3(0, topDown ? 20.65 : 16.15, topDown ? 0.8 : 11.5).normalize();
+  const up = new THREE.Vector3(0, dir.z, -dir.y);
+  const tan = Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2));
+  const limitX = tan * (width / height) * 0.97;
+  const limitTop = tan * (1 - (2 * 52) / height);
+  const limitBottom = tan * (1 - (2 * 8) / height);
+  const targetY = 0.35;
+
+  const points = DISTRICTS.flatMap((d) =>
+    d.rings.flatMap((ring) =>
+      ring.flatMap(([lng, lat]) => {
+        const [x, z] = PROJECTION.projectToWorld(lng, lat);
+        return [0, getDistrictStyle(d.name).height].map(
+          (y) => new THREE.Vector3(x, y - targetY, z)
+        );
+      })
+    )
+  );
+
+  // Smallest camera distance at which every border point is inside the view
+  const distanceFor = (targetZ: number) =>
+    points.reduce((max, { x, y, z }) => {
+      const towards = y * dir.y + (z - targetZ) * dir.z;
+      const vertical = y * up.y + (z - targetZ) * up.z;
+      const needed = Math.max(
+        Math.abs(x) / limitX,
+        vertical / limitTop,
+        -vertical / limitBottom
+      );
+      return Math.max(max, needed + towards);
+    }, 0);
+
+  // That distance has a single minimum over the north-south position, so narrow it down
+  let low = -4;
+  let high = 4;
+  for (let i = 0; i < 30; i++) {
+    const a = low + (high - low) / 3;
+    const b = high - (high - low) / 3;
+    if (distanceFor(a) < distanceFor(b)) high = b;
+    else low = a;
+  }
+
+  const target = new THREE.Vector3(0, targetY, (low + high) / 2);
+  const distance = Math.min(distanceFor(target.z), MAX_CAMERA_DISTANCE);
+  return { pos: target.clone().addScaledVector(dir, distance), target };
+}
+
 // Closest the camera may get. Pins stand on the schools' exact coordinates, so neighbouring
 // schools in the city centre only separate when zoomed in this far.
 const MIN_CAMERA_DISTANCE = 1;
@@ -248,8 +301,9 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     scene.fog = new THREE.Fog('#e8eef5', 30, 58);
 
     // North-up angled 3D architectural camera (no spinning left/right)
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 120);
-    camera.position.set(0, 16.5, 11.5);
+    const camera = new THREE.PerspectiveCamera(CAMERA_FOV, width / height, 0.1, 120);
+    const provinceView = getProvinceView(width, height, false);
+    camera.position.copy(provinceView.pos);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
@@ -274,8 +328,8 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       RIGHT: THREE.MOUSE.PAN,
     };
     controls.minDistance = MIN_CAMERA_DISTANCE;
-    controls.maxDistance = 30;
-    controls.target.set(0, 0.35, 0);
+    controls.maxDistance = MAX_CAMERA_DISTANCE;
+    controls.target.copy(provinceView.target);
     controls.update();
     controlsRef.current = controls;
 
@@ -790,13 +844,20 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     tHead.computeBoundingSphere();
   }, [schools, trainingBySchoolId, districtFilter]);
 
+  const showProvince = (topDown: boolean) => {
+    const container = mountRef.current;
+    if (!container) return;
+    cameraGoalRef.current = getProvinceView(
+      container.clientWidth || 800,
+      container.clientHeight || 540,
+      topDown
+    );
+  };
+
   // Smoothly zoom/pan camera to selected district (or reset to full province on 'Tümü')
   useEffect(() => {
     if (districtFilter === 'Tümü') {
-      cameraGoalRef.current = {
-        pos: new THREE.Vector3(0, 16.5, 11.5),
-        target: new THREE.Vector3(0, 0.35, 0),
-      };
+      showProvince(false);
       return;
     }
     const entry = districtGroupsRef.current.get(districtFilter);
@@ -841,14 +902,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     };
   }, [selectedSchoolId, schools, districtFilter, isTopDown]);
 
-  const handleResetCamera = () => {
-    const dy = isTopDown ? 21 : 16.5;
-    const dz = isTopDown ? 0.8 : 11.5;
-    cameraGoalRef.current = {
-      pos: new THREE.Vector3(0, dy, dz),
-      target: new THREE.Vector3(0, 0.35, 0),
-    };
-  };
+  const handleResetCamera = () => showProvince(isTopDown);
 
   const handleZoom = (factor: number) => {
     if (!cameraRef.current || !controlsRef.current) return;
@@ -856,7 +910,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const tgt = controlsRef.current.target;
     const offset = cam.position.clone().sub(tgt).multiplyScalar(factor);
     const len = offset.length();
-    if (len < MIN_CAMERA_DISTANCE || len > 31) return;
+    if (len < MIN_CAMERA_DISTANCE || len > MAX_CAMERA_DISTANCE) return;
     cameraGoalRef.current = {
       pos: tgt.clone().add(offset),
       target: tgt.clone(),

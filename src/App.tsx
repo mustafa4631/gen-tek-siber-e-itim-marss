@@ -472,7 +472,7 @@ export function App() {
             })}
           </div>
 
-          <div className="h-[460px] lg:h-[540px]">
+          <div className="h-[460px] lg:h-[clamp(640px,74vh,720px)]">
             <Kahramanmaras3DMap
               schools={filteredSchools}
               trainings={trainings}
@@ -579,7 +579,7 @@ export function App() {
         </div>
 
         {/* High Schools Sidebar */}
-        <aside className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-4 lg:h-[670px]">
+        <aside className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-4 lg:h-[calc(clamp(640px,74vh,720px)+62px)]">
           <div className="border-b border-slate-100 p-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-[#18181b]">
