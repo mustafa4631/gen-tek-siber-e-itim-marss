@@ -51,24 +51,24 @@
     "id": "meb-afsinimamhatiplisesi",
     "schoolName": "Afşin Şehit Kemal Pıçak Anadolu İmam Hatip Lisesi",
     "district": "Afşin",
-    "lat": 38.35643,
-    "lng": 36.89882,
+    "lat": 38.23964,
+    "lng": 36.93929,
     "mebHost": "afsinimamhatiplisesi"
   },
   {
     "id": "meb-afsinkizihl",
     "schoolName": "Afşin Şehit Mustafa Kalfe Kız Anadolu İmam Hatip Lisesi",
     "district": "Afşin",
-    "lat": 38.35643,
-    "lng": 36.89882,
+    "lat": 38.25643,
+    "lng": 36.91478,
     "mebHost": "afsinkizihl"
   },
   {
     "id": "meb-afsinsifameslekital",
     "schoolName": "Afşin Şifa Mesleki ve Teknik Anadolu Lisesi",
     "district": "Afşin",
-    "lat": 38.35643,
-    "lng": 36.89882,
+    "lat": 38.24164,
+    "lng": 36.8982,
     "mebHost": "afsinsifameslekital"
   },
   {
@@ -99,8 +99,8 @@
     "id": "meb-afsinataturkmtal",
     "schoolName": "Atatürk Mesleki ve Teknik Anadolu Lisesi",
     "district": "Afşin",
-    "lat": 38.35643,
-    "lng": 36.89882,
+    "lat": 38.24034,
+    "lng": 36.93829,
     "mebHost": "afsinataturkmtal"
   },
   {
@@ -123,8 +123,8 @@
     "id": "meb-turgaycinermtal",
     "schoolName": "Turgay Ciner Mesleki ve Teknik Anadolu Lisesi",
     "district": "Afşin",
-    "lat": 38.35643,
-    "lng": 36.89882,
+    "lat": 38.25795,
+    "lng": 36.92737,
     "mebHost": "turgaycinermtal"
   },
   {
@@ -147,8 +147,8 @@
     "id": "meb-gebenlisesi",
     "schoolName": "Geben Şehit Ramazan Avcı Anadolu Lisesi",
     "district": "Andırın",
-    "lat": 37.56284,
-    "lng": 36.36705,
+    "lat": 37.77766,
+    "lng": 36.44299,
     "mebHost": "gebenlisesi"
   },
   {
@@ -275,8 +275,8 @@
     "id": "meb-kapicamcpal",
     "schoolName": "Kapıçam Çok Programlı Anadolu Lisesi",
     "district": "Dulkadiroğlu",
-    "lat": 37.61152,
-    "lng": 37.05577,
+    "lat": 37.44097,
+    "lng": 37.01073,
     "mebHost": "kapicamcpal"
   },
   {
@@ -323,16 +323,16 @@
     "id": "meb-kmaraskml",
     "schoolName": "Sevim Şirikci Kız Mesleki ve Teknik Anadolu Lisesi",
     "district": "Dulkadiroğlu",
-    "lat": 37.61152,
-    "lng": 37.05577,
+    "lat": 37.58907,
+    "lng": 36.93058,
     "mebHost": "kmaraskml"
   },
   {
     "id": "meb-kmsimam",
     "schoolName": "Sütçü İmam Anadolu İmam Hatip Lisesi",
     "district": "Dulkadiroğlu",
-    "lat": 37.61152,
-    "lng": 37.05577,
+    "lat": 37.58775,
+    "lng": 36.94067,
     "mebHost": "kmsimam"
   },
   {
@@ -507,8 +507,8 @@
     "id": "meb-769127",
     "schoolName": "Şehit Ali Tolga Ocak Anadolu Lisesi",
     "district": "Elbistan",
-    "lat": 38.3069,
-    "lng": 37.28846,
+    "lat": 38.23457,
+    "lng": 37.33536,
     "mebHost": "769127"
   },
   {
@@ -563,8 +563,8 @@
     "id": "meb-goksunaihl",
     "schoolName": "Göksun Anadolu İmam Hatip Lisesi",
     "district": "Göksun",
-    "lat": 38.01536,
-    "lng": 36.49419,
+    "lat": 38.02678,
+    "lng": 36.50001,
     "mebHost": "goksunaihl"
   },
   {
@@ -619,8 +619,8 @@
     "id": "meb-nurhaklisesi",
     "schoolName": "Nurhak Çok Programlı Anadolu Lisesi",
     "district": "Nurhak",
-    "lat": 37.94904,
-    "lng": 37.4413,
+    "lat": 37.964,
+    "lng": 37.45645,
     "mebHost": "nurhaklisesi"
   },
   {
@@ -755,8 +755,8 @@
     "id": "meb-akdeniz46",
     "schoolName": "Kahramanmaraş Mado Akdeniz Turizm Mesleki ve Teknik Anadolu Lisesi",
     "district": "Onikişubat",
-    "lat": 37.66355,
-    "lng": 36.70072,
+    "lat": 37.59641,
+    "lng": 36.84147,
     "mebHost": "akdeniz46"
   },
   {
