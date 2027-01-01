@@ -1,0 +1,982 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RotateCcw, ZoomIn, ZoomOut, Compass } from 'lucide-react';
+import districtsRaw from '../data/kahramanmaras-districts.json';
+import { DistrictGeo, HighSchool, TrainingSession } from '../types';
+
+interface Kahramanmaras3DMapProps {
+  schools: HighSchool[];
+  trainings: TrainingSession[];
+  selectedSchoolId: string | null;
+  districtFilter: string;
+  onSelectSchool: (schoolId: string) => void;
+  onSelectDistrict: (district: string) => void;
+}
+
+const DISTRICTS = districtsRaw as DistrictGeo[];
+
+// Topographic elevation & cartographic palette inspired by Kahramanmaraş's real relief
+const DISTRICT_STYLE: Record<
+  string,
+  { height: number; color: string; hoverColor: string; activeColor: string }
+> = {
+  Nurhak: { height: 0.78, color: '#cbd5c0', hoverColor: '#dde7d2', activeColor: '#fecaca' },
+  Göksun: { height: 0.72, color: '#d0d9c8', hoverColor: '#e2eadb', activeColor: '#fecaca' },
+  Afşin: { height: 0.64, color: '#d8dfd1', hoverColor: '#e8eee2', activeColor: '#fecaca' },
+  Ekinözü: { height: 0.66, color: '#d5ddd0', hoverColor: '#e6ede1', activeColor: '#fecaca' },
+  Elbistan: { height: 0.56, color: '#e3e4d7', hoverColor: '#f0f1e6', activeColor: '#fecaca' },
+  Çağlayancerit: { height: 0.62, color: '#dadcd0', hoverColor: '#eaECE1', activeColor: '#fecaca' },
+  Andırın: { height: 0.54, color: '#d9e2d5', hoverColor: '#e8efe5', activeColor: '#fecaca' },
+  Onikişubat: { height: 0.44, color: '#ece7dc', hoverColor: '#f7f3eb', activeColor: '#fee2e2' },
+  Dulkadiroğlu: { height: 0.42, color: '#efe9dd', hoverColor: '#faf5ec', activeColor: '#fee2e2' },
+  Pazarcık: { height: 0.36, color: '#f2ece1', hoverColor: '#fbf7ef', activeColor: '#fee2e2' },
+  Türkoğlu: { height: 0.34, color: '#f4eee4', hoverColor: '#fcf8f2', activeColor: '#fee2e2' },
+};
+
+function getDistrictStyle(name: string) {
+  return (
+    DISTRICT_STYLE[name] ?? {
+      height: 0.45,
+      color: '#ece7dc',
+      hoverColor: '#f7f3eb',
+      activeColor: '#fee2e2',
+    }
+  );
+}
+
+// Compute geographic bounding box center once for Kahramanmaraş
+function computeProjection() {
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+
+  for (const d of DISTRICTS) {
+    for (const ring of d.rings) {
+      for (const [lng, lat] of ring) {
+        if (lng < minLng) minLng = lng;
+        if (lng > maxLng) maxLng = lng;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+    }
+  }
+
+  const centerLng = (minLng + maxLng) / 2;
+  const centerLat = (minLat + maxLat) / 2;
+  const cosLat = Math.cos((centerLat * Math.PI) / 180);
+  const spanLng = (maxLng - minLng) * cosLat;
+  const spanLat = maxLat - minLat;
+  const scale = 18.5 / Math.max(spanLng, spanLat);
+
+  return {
+    projectToShape(lng: number, lat: number): [number, number] {
+      const x = (lng - centerLng) * cosLat * scale;
+      const y = (lat - centerLat) * scale;
+      return [x, y];
+    },
+    projectToWorld(lng: number, lat: number): [number, number] {
+      const x = (lng - centerLng) * cosLat * scale;
+      const z = -(lat - centerLat) * scale;
+      return [x, z];
+    },
+  };
+}
+
+const PROJECTION = computeProjection();
+
+// Deterministic golden-angle spiral de-overlapping in world space so city-center schools never stack on the same pixel
+function computeDeoverlappedPositions(
+  schools: HighSchool[],
+  minDist = 0.2
+): Map<string, [number, number]> {
+  const placed: Array<{ id: string; x: number; z: number }> = [];
+  const result = new Map<string, [number, number]>();
+
+  for (const s of schools) {
+    const [bx, bz] = PROJECTION.projectToWorld(s.lng, s.lat);
+    let x = bx;
+    let z = bz;
+    let step = 0;
+    const goldenAngle = 2.39996323;
+
+    while (
+      step < 48 &&
+      placed.some((p) => Math.hypot(p.x - x, p.z - z) < minDist)
+    ) {
+      step++;
+      const r = minDist * 0.65 * Math.sqrt(step);
+      const theta = step * goldenAngle;
+      x = bx + r * Math.cos(theta);
+      z = bz + r * Math.sin(theta);
+    }
+
+    placed.push({ id: s.id, x, z });
+    result.set(s.id, [x, z]);
+  }
+  return result;
+}
+
+function createDistrictLabelSprite(text: string): {
+  sprite: THREE.Sprite;
+  texture: THREE.CanvasTexture;
+  material: THREE.SpriteMaterial;
+} {
+  const canvas = document.createElement('canvas');
+  const dpr = 2;
+  const fontSize = 26;
+  const ctx = canvas.getContext('2d')!;
+  ctx.font = `700 ${fontSize}px Inter, -apple-system, sans-serif`;
+  const metrics = ctx.measureText(text);
+  const padX = 20;
+  const padY = 12;
+  const w = Math.ceil(metrics.width + padX * 2);
+  const h = fontSize + padY * 2;
+
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  ctx.scale(dpr, dpr);
+
+  // Subtle dark pill background for crisp legibility
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.72)';
+  ctx.beginPath();
+  ctx.roundRect(0, 0, w, h, h / 2);
+  ctx.fill();
+
+  ctx.font = `700 ${fontSize}px Inter, -apple-system, sans-serif`;
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, w / 2, h / 2 + 1);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const sprite = new THREE.Sprite(material);
+  const worldScale = 0.0085;
+  sprite.scale.set(w * worldScale, h * worldScale, 1);
+  sprite.userData.baseScaleX = w * worldScale;
+  sprite.userData.baseScaleY = h * worldScale;
+  sprite.renderOrder = 10;
+
+  return { sprite, texture, material };
+}
+
+export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
+  schools,
+  trainings,
+  selectedSchoolId,
+  districtFilter,
+  onSelectSchool,
+  onSelectDistrict,
+}) => {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+
+  const onSelectSchoolRef = useRef(onSelectSchool);
+  const onSelectDistrictRef = useRef(onSelectDistrict);
+  const districtFilterRef = useRef(districtFilter);
+  onSelectSchoolRef.current = onSelectSchool;
+  onSelectDistrictRef.current = onSelectDistrict;
+  districtFilterRef.current = districtFilter;
+
+  const [hoveredSchool, setHoveredSchool] = useState<{
+    school: HighSchool;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const [hoveredDistrict, setHoveredDistrict] = useState<string | null>(null);
+  const [isTopDown, setIsTopDown] = useState(false);
+  const hoveredDistrictRef = useRef<string | null>(null);
+
+  const trainingBySchoolId = useMemo(() => {
+    const map = new Map<string, TrainingSession>();
+    for (const t of trainings) {
+      map.set(t.schoolId, t);
+    }
+    return map;
+  }, [trainings]);
+
+  // Instance-index -> school mapping for fast raycasting
+  const plannedListRef = useRef<HighSchool[]>([]);
+  const trainedListRef = useRef<HighSchool[]>([]);
+
+  // Multi-part InstancedMeshes for sleek 3D pins (stem + pinhead)
+  const plannedStemRef = useRef<THREE.InstancedMesh | null>(null);
+  const plannedHeadRef = useRef<THREE.InstancedMesh | null>(null);
+  const trainedStemRef = useRef<THREE.InstancedMesh | null>(null);
+  const trainedHeadRef = useRef<THREE.InstancedMesh | null>(null);
+
+  const districtGroupsRef = useRef<
+    Map<
+      string,
+      {
+        group: THREE.Group;
+        mesh: THREE.Mesh;
+        label: THREE.Sprite;
+        centroidWorld: [number, number];
+        targetY: number;
+        baseColor: THREE.Color;
+        hoverColor: THREE.Color;
+        activeColor: THREE.Color;
+        dimmedColor: THREE.Color;
+      }
+    >
+  >(new Map());
+
+  const selectRingRef = useRef<THREE.Mesh | null>(null);
+  const worldPositionsRef = useRef<Map<string, [number, number]>>(new Map());
+  const pinScaleRef = useRef<number>(1);
+  const cameraGoalRef = useRef<{
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+  } | null>(null);
+
+  // Initialize Three.js scene once
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const width = container.clientWidth || 800;
+    const height = container.clientHeight || 540;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#e8eef5');
+    scene.fog = new THREE.Fog('#e8eef5', 30, 58);
+
+    // North-up angled 3D architectural camera (no spinning left/right)
+    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 120);
+    camera.position.set(0, 16.5, 11.5);
+    cameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    // Pan & Zoom only — rotation disabled as requested
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableRotate = false;
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.screenSpacePanning = false;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.PAN,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+    controls.minDistance = 6;
+    controls.maxDistance = 30;
+    controls.target.set(0, 0.35, 0);
+    controls.update();
+    controlsRef.current = controls;
+
+    // Warm studio & relief lighting
+    const hemiLight = new THREE.HemisphereLight('#ffffff', '#cbd5e1', 0.95);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight('#fffbeb', 1.15);
+    dirLight.position.set(10, 20, 12);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 1024;
+    dirLight.shadow.mapSize.height = 1024;
+    dirLight.shadow.camera.near = 2;
+    dirLight.shadow.camera.far = 48;
+    const d = 14;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    // Subtle ground plane
+    const groundGeo = new THREE.PlaneGeometry(60, 60);
+    groundGeo.rotateX(-Math.PI / 2);
+    const groundMat = new THREE.MeshStandardMaterial({
+      color: '#dfe7f0',
+      roughness: 0.95,
+    });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.position.y = -0.01;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    const disposables: Array<{ dispose: () => void }> = [groundGeo, groundMat];
+
+    // Build 11 Kahramanmaraş districts with topographic elevation & labels
+    const mapRoot = new THREE.Group();
+    const borderMat = new THREE.LineBasicMaterial({
+      color: '#64748b',
+      transparent: true,
+      opacity: 0.55,
+    });
+    disposables.push(borderMat);
+
+    const districtPickMeshes: THREE.Mesh[] = [];
+
+    DISTRICTS.forEach((dist) => {
+      const style = getDistrictStyle(dist.name);
+      const shapes: THREE.Shape[] = [];
+      for (const ring of dist.rings) {
+        if (ring.length < 4) continue;
+        const shape = new THREE.Shape();
+        ring.forEach(([lng, lat], idx) => {
+          const [sx, sy] = PROJECTION.projectToShape(lng, lat);
+          if (idx === 0) shape.moveTo(sx, sy);
+          else shape.lineTo(sx, sy);
+        });
+        shapes.push(shape);
+      }
+      if (shapes.length === 0) return;
+
+      const geo = new THREE.ExtrudeGeometry(shapes, {
+        depth: style.height,
+        bevelEnabled: true,
+        bevelThickness: 0.035,
+        bevelSize: 0.025,
+        bevelSegments: 2,
+      });
+      geo.rotateX(-Math.PI / 2);
+
+      const baseColor = new THREE.Color(style.color);
+      const mat = new THREE.MeshStandardMaterial({
+        color: baseColor.clone(),
+        roughness: 0.72,
+        metalness: 0.05,
+      });
+
+      // Architectural dark plinth base under each district for crisp relief depth
+      const plinthGeo = new THREE.ExtrudeGeometry(shapes, {
+        depth: 0.12,
+        bevelEnabled: false,
+      });
+      plinthGeo.rotateX(-Math.PI / 2);
+      const plinthMat = new THREE.MeshStandardMaterial({
+        color: '#334155',
+        roughness: 0.85,
+        metalness: 0.1,
+      });
+      const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
+      plinthMesh.position.y = -0.11;
+      plinthMesh.receiveShadow = true;
+
+      const dGroup = new THREE.Group();
+      dGroup.add(plinthMesh);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.districtName = dist.name;
+      dGroup.add(mesh);
+      districtPickMeshes.push(mesh);
+
+      const edges = new THREE.EdgesGeometry(geo, 22);
+      const line = new THREE.LineSegments(edges, borderMat);
+      dGroup.add(line);
+
+      // District name sprite positioned on top of district centroid
+      const [lx, lz] = PROJECTION.projectToWorld(
+        dist.centroid[0],
+        dist.centroid[1]
+      );
+      const label = createDistrictLabelSprite(dist.name.toUpperCase());
+      label.sprite.position.set(lx, style.height + 0.18, lz);
+      dGroup.add(label.sprite);
+
+      mapRoot.add(dGroup);
+      districtGroupsRef.current.set(dist.name, {
+        group: dGroup,
+        mesh,
+        label: label.sprite,
+        centroidWorld: [lx, lz],
+        targetY: 0,
+        baseColor,
+        hoverColor: new THREE.Color(style.hoverColor),
+        activeColor: new THREE.Color(style.activeColor),
+        dimmedColor: new THREE.Color('#cbd5e1'),
+      });
+
+      disposables.push(geo, mat, plinthGeo, plinthMat, edges, label.texture, label.material);
+    });
+    scene.add(mapRoot);
+
+    // Sleek 3D Pin Geometries (Stem + Spherical/Diamond Head) — proportioned for Kahramanmaras scale
+    const plannedStemGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.17, 8);
+    plannedStemGeo.translate(0, 0.085, 0);
+    const plannedStemMat = new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.4,
+      metalness: 0.5,
+    });
+    const plannedStem = new THREE.InstancedMesh(plannedStemGeo, plannedStemMat, 300);
+    plannedStem.count = 0;
+    scene.add(plannedStem);
+    plannedStemRef.current = plannedStem;
+
+    const plannedHeadGeo = new THREE.SphereGeometry(0.052, 12, 12);
+    plannedHeadGeo.translate(0, 0.19, 0);
+    const plannedHeadMat = new THREE.MeshStandardMaterial({
+      color: '#414042',
+      roughness: 0.3,
+      metalness: 0.25,
+    });
+    const plannedHead = new THREE.InstancedMesh(plannedHeadGeo, plannedHeadMat, 300);
+    plannedHead.castShadow = true;
+    plannedHead.count = 0;
+    scene.add(plannedHead);
+    plannedHeadRef.current = plannedHead;
+
+    // Trained School Beacon (GençTek Red #C4161C stem + diamond octahedron head)
+    const trainedStemGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.34, 10);
+    trainedStemGeo.translate(0, 0.17, 0);
+    const trainedStemMat = new THREE.MeshStandardMaterial({
+      color: '#991b1b',
+      roughness: 0.35,
+      metalness: 0.4,
+    });
+    const trainedStem = new THREE.InstancedMesh(trainedStemGeo, trainedStemMat, 300);
+    trainedStem.count = 0;
+    scene.add(trainedStem);
+    trainedStemRef.current = trainedStem;
+
+    const trainedHeadGeo = new THREE.OctahedronGeometry(0.085, 0);
+    trainedHeadGeo.translate(0, 0.39, 0);
+    const trainedHeadMat = new THREE.MeshStandardMaterial({
+      color: '#C4161C',
+      emissive: '#C4161C',
+      emissiveIntensity: 0.35,
+      roughness: 0.2,
+      metalness: 0.2,
+    });
+    const trainedHead = new THREE.InstancedMesh(trainedHeadGeo, trainedHeadMat, 300);
+    trainedHead.castShadow = true;
+    trainedHead.count = 0;
+    scene.add(trainedHead);
+    trainedHeadRef.current = trainedHead;
+
+    disposables.push(
+      plannedStemGeo,
+      plannedStemMat,
+      plannedHeadGeo,
+      plannedHeadMat,
+      trainedStemGeo,
+      trainedStemMat,
+      trainedHeadGeo,
+      trainedHeadMat
+    );
+
+    // Selected school pulsing ring
+    const ringGeo = new THREE.RingGeometry(0.14, 0.22, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: '#C4161C',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const selectRing = new THREE.Mesh(ringGeo, ringMat);
+    selectRing.visible = false;
+    scene.add(selectRing);
+    selectRingRef.current = selectRing;
+    disposables.push(ringGeo, ringMat);
+
+    // Raycasting for schools AND districts
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+    let lastMoveTime = 0;
+
+    const raycastScene = (clientX: number, clientY: number) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      const schoolTargets: THREE.Object3D[] = [];
+      if (trainedHead.count > 0) schoolTargets.push(trainedHead);
+      if (plannedHead.count > 0) schoolTargets.push(plannedHead);
+
+      if (schoolTargets.length > 0) {
+        const sHits = raycaster.intersectObjects(schoolTargets, false);
+        if (sHits.length > 0 && sHits[0].instanceId !== undefined) {
+          const hit = sHits[0];
+          const school =
+            hit.object === trainedHead
+              ? trainedListRef.current[hit.instanceId!]
+              : plannedListRef.current[hit.instanceId!];
+          if (school) return { type: 'school' as const, school };
+        }
+      }
+
+      const dHits = raycaster.intersectObjects(districtPickMeshes, false);
+      if (dHits.length > 0) {
+        const name = dHits[0].object.userData.districtName as string;
+        if (name) return { type: 'district' as const, districtName: name };
+      }
+
+      return null;
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+      cameraGoalRef.current = null;
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+      const hit = raycastScene(e.clientX, e.clientY);
+      if (!hit) return;
+      if (hit.type === 'school') {
+        onSelectSchoolRef.current(hit.school.id);
+      } else if (hit.type === 'district') {
+        const next =
+          districtFilterRef.current === hit.districtName
+            ? 'Tümü'
+            : hit.districtName;
+        onSelectDistrictRef.current(next);
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastMoveTime < 30) return;
+      lastMoveTime = now;
+
+      const hit = raycastScene(e.clientX, e.clientY);
+      const rect = container.getBoundingClientRect();
+
+      if (hit?.type === 'school') {
+        renderer.domElement.style.cursor = 'pointer';
+        setHoveredSchool({
+          school: hit.school,
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+        });
+        if (hoveredDistrictRef.current !== hit.school.district) {
+          hoveredDistrictRef.current = hit.school.district;
+          setHoveredDistrict(hit.school.district);
+        }
+      } else if (hit?.type === 'district') {
+        renderer.domElement.style.cursor = 'pointer';
+        setHoveredSchool(null);
+        if (hoveredDistrictRef.current !== hit.districtName) {
+          hoveredDistrictRef.current = hit.districtName;
+          setHoveredDistrict(hit.districtName);
+        }
+      } else {
+        renderer.domElement.style.cursor = 'grab';
+        setHoveredSchool(null);
+        if (hoveredDistrictRef.current !== null) {
+          hoveredDistrictRef.current = null;
+          setHoveredDistrict(null);
+        }
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointerup', handlePointerUp);
+    renderer.domElement.addEventListener('pointermove', handlePointerMove);
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = entry.contentRect.width;
+      const h = entry.contentRect.height;
+      if (w <= 0 || h <= 0) return;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    resizeObserver.observe(container);
+
+    let animId = 0;
+    const clock = new THREE.Clock();
+    const dummy = new THREE.Object3D();
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+
+      // Smooth fly-to when a district is clicked
+      if (cameraGoalRef.current) {
+        camera.position.lerp(cameraGoalRef.current.pos, 0.1);
+        controls.target.lerp(cameraGoalRef.current.target, 0.1);
+        if (camera.position.distanceTo(cameraGoalRef.current.pos) < 0.05) {
+          cameraGoalRef.current = null;
+        }
+      }
+
+      controls.update();
+
+      // Adaptive label & pin scaling based on camera distance so city-center pins never clump
+      const camDist = camera.position.distanceTo(controls.target);
+      const labelFactor = THREE.MathUtils.clamp(camDist / 18, 0.38, 1.05);
+      const labelOpacity = THREE.MathUtils.clamp((camDist - 6.5) / 5, 0.35, 0.95);
+      const nextPinScale = THREE.MathUtils.clamp(camDist / 15, 0.48, 1.05);
+
+      if (Math.abs(nextPinScale - pinScaleRef.current) > 0.015) {
+        pinScaleRef.current = nextPinScale;
+        const posMap = worldPositionsRef.current;
+        const activeD = districtFilterRef.current;
+
+        plannedListRef.current.forEach((s, idx) => {
+          const pos = posMap.get(s.id);
+          if (!pos) return;
+          const baseH = getDistrictStyle(s.district).height;
+          const lift = activeD === s.district ? 0.16 : 0;
+          dummy.position.set(pos[0], baseH + 0.03 + lift, pos[1]);
+          dummy.scale.setScalar(nextPinScale);
+          dummy.updateMatrix();
+          plannedStem.setMatrixAt(idx, dummy.matrix);
+          plannedHead.setMatrixAt(idx, dummy.matrix);
+        });
+        if (plannedStem.count > 0) {
+          plannedStem.instanceMatrix.needsUpdate = true;
+          plannedHead.instanceMatrix.needsUpdate = true;
+        }
+
+        trainedListRef.current.forEach((s, idx) => {
+          const pos = posMap.get(s.id);
+          if (!pos) return;
+          const baseH = getDistrictStyle(s.district).height;
+          const lift = activeD === s.district ? 0.16 : 0;
+          dummy.position.set(pos[0], baseH + 0.03 + lift, pos[1]);
+          dummy.scale.setScalar(nextPinScale);
+          dummy.updateMatrix();
+          trainedStem.setMatrixAt(idx, dummy.matrix);
+          trainedHead.setMatrixAt(idx, dummy.matrix);
+        });
+        if (trainedStem.count > 0) {
+          trainedStem.instanceMatrix.needsUpdate = true;
+          trainedHead.instanceMatrix.needsUpdate = true;
+        }
+      }
+
+      // Smooth district hover/active elevation & color transitions
+      const activeD = districtFilterRef.current;
+      const hoverD = hoveredDistrictRef.current;
+
+      districtGroupsRef.current.forEach((entry, name) => {
+        const isActive = activeD !== 'Tümü' && name === activeD;
+        const isHover = name === hoverD;
+        const isDimmed = activeD !== 'Tümü' && name !== activeD;
+
+        entry.targetY = isActive ? 0.16 : isHover ? 0.08 : 0;
+        entry.group.position.y += (entry.targetY - entry.group.position.y) * 0.16;
+
+        const targetColor = isActive
+          ? entry.activeColor
+          : isHover
+            ? entry.hoverColor
+            : isDimmed
+              ? entry.dimmedColor
+              : entry.baseColor;
+        const mat = entry.mesh.material as THREE.MeshStandardMaterial;
+        mat.color.lerp(targetColor, 0.14);
+
+        const bx = (entry.label.userData.baseScaleX as number) || 1.2;
+        const by = (entry.label.userData.baseScaleY as number) || 0.3;
+        entry.label.scale.set(bx * labelFactor, by * labelFactor, 1);
+        (entry.label.material as THREE.SpriteMaterial).opacity = isDimmed
+          ? 0.45
+          : labelOpacity;
+      });
+
+      if (selectRing.visible) {
+        const s = 1 + Math.sin(clock.getElapsedTime() * 4.5) * 0.18;
+        selectRing.scale.set(s, s, 1);
+      }
+
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    return () => {
+      cancelAnimationFrame(animId);
+      resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      renderer.domElement.removeEventListener('pointermove', handlePointerMove);
+      controls.dispose();
+      disposables.forEach((dObj) => dObj.dispose());
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+      districtGroupsRef.current.clear();
+    };
+  }, []);
+
+  // Sync InstancedMesh transforms with spiral de-overlapping
+  useEffect(() => {
+    const pStem = plannedStemRef.current;
+    const pHead = plannedHeadRef.current;
+    const tStem = trainedStemRef.current;
+    const tHead = trainedHeadRef.current;
+    if (!pStem || !pHead || !tStem || !tHead) return;
+
+    const posMap = computeDeoverlappedPositions(schools, 0.22);
+    worldPositionsRef.current = posMap;
+
+    const planned: HighSchool[] = [];
+    const trained: HighSchool[] = [];
+
+    for (const s of schools) {
+      if (trainingBySchoolId.has(s.id)) trained.push(s);
+      else planned.push(s);
+    }
+
+    plannedListRef.current = planned;
+    trainedListRef.current = trained;
+
+    const dummy = new THREE.Object3D();
+    const scale = pinScaleRef.current;
+
+    planned.forEach((s, idx) => {
+      const [wx, wz] = posMap.get(s.id) ?? PROJECTION.projectToWorld(s.lng, s.lat);
+      const baseH = getDistrictStyle(s.district).height;
+      const lift = districtFilter === s.district ? 0.16 : 0;
+      dummy.position.set(wx, baseH + 0.03 + lift, wz);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+      pStem.setMatrixAt(idx, dummy.matrix);
+      pHead.setMatrixAt(idx, dummy.matrix);
+    });
+    pStem.count = Math.min(planned.length, 300);
+    pHead.count = pStem.count;
+    pStem.instanceMatrix.needsUpdate = true;
+    pHead.instanceMatrix.needsUpdate = true;
+    pHead.computeBoundingSphere();
+
+    trained.forEach((s, idx) => {
+      const [wx, wz] = posMap.get(s.id) ?? PROJECTION.projectToWorld(s.lng, s.lat);
+      const baseH = getDistrictStyle(s.district).height;
+      const lift = districtFilter === s.district ? 0.16 : 0;
+      dummy.position.set(wx, baseH + 0.03 + lift, wz);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+      tStem.setMatrixAt(idx, dummy.matrix);
+      tHead.setMatrixAt(idx, dummy.matrix);
+    });
+    tStem.count = Math.min(trained.length, 300);
+    tHead.count = tStem.count;
+    tStem.instanceMatrix.needsUpdate = true;
+    tHead.instanceMatrix.needsUpdate = true;
+    tHead.computeBoundingSphere();
+  }, [schools, trainingBySchoolId, districtFilter]);
+
+  // Smoothly zoom/pan camera to selected district (or reset to full province on 'Tümü')
+  useEffect(() => {
+    if (districtFilter === 'Tümü') {
+      cameraGoalRef.current = {
+        pos: new THREE.Vector3(0, 16.5, 11.5),
+        target: new THREE.Vector3(0, 0.35, 0),
+      };
+      return;
+    }
+    const entry = districtGroupsRef.current.get(districtFilter);
+    if (!entry) return;
+    const [cx, cz] = entry.centroidWorld;
+    const isDenseCity =
+      districtFilter === 'Onikişubat' || districtFilter === 'Dulkadiroğlu';
+    const dy = isDenseCity ? 8.2 : 10.5;
+    const dz = isDenseCity ? 5.8 : 7.5;
+    cameraGoalRef.current = {
+      pos: new THREE.Vector3(cx, dy, cz + dz),
+      target: new THREE.Vector3(cx, 0.4, cz),
+    };
+  }, [districtFilter]);
+
+  // Update selected school ring and smoothly focus camera on the selected school
+  useEffect(() => {
+    const ring = selectRingRef.current;
+    if (!ring) return;
+    if (!selectedSchoolId) {
+      ring.visible = false;
+      return;
+    }
+    const found = schools.find((s) => s.id === selectedSchoolId);
+    if (!found) {
+      ring.visible = false;
+      return;
+    }
+    const [wx, wz] =
+      worldPositionsRef.current.get(found.id) ??
+      PROJECTION.projectToWorld(found.lng, found.lat);
+    const baseH = getDistrictStyle(found.district).height;
+    const lift = districtFilter === found.district ? 0.16 : 0;
+    ring.position.set(wx, baseH + 0.055 + lift, wz);
+    ring.visible = true;
+
+    const dy = isTopDown ? 10.5 : 7.5;
+    const dz = isTopDown ? 0.6 : 5.4;
+    cameraGoalRef.current = {
+      pos: new THREE.Vector3(wx, dy, wz + dz),
+      target: new THREE.Vector3(wx, baseH + lift, wz),
+    };
+  }, [selectedSchoolId, schools, districtFilter, isTopDown]);
+
+  const handleResetCamera = () => {
+    const dy = isTopDown ? 21 : 16.5;
+    const dz = isTopDown ? 0.8 : 11.5;
+    cameraGoalRef.current = {
+      pos: new THREE.Vector3(0, dy, dz),
+      target: new THREE.Vector3(0, 0.35, 0),
+    };
+  };
+
+  const handleZoom = (factor: number) => {
+    if (!cameraRef.current || !controlsRef.current) return;
+    const cam = cameraRef.current;
+    const tgt = controlsRef.current.target;
+    const offset = cam.position.clone().sub(tgt).multiplyScalar(factor);
+    const len = offset.length();
+    if (len < 5.5 || len > 31) return;
+    cameraGoalRef.current = {
+      pos: tgt.clone().add(offset),
+      target: tgt.clone(),
+    };
+  };
+
+  const handleToggleTopDown = () => {
+    if (!controlsRef.current || !cameraRef.current) return;
+    const next = !isTopDown;
+    setIsTopDown(next);
+    const tgt = controlsRef.current.target.clone();
+    const dist = cameraRef.current.position.distanceTo(tgt);
+    if (next) {
+      cameraGoalRef.current = {
+        pos: new THREE.Vector3(tgt.x, Math.max(dist, 10), tgt.z + 0.8),
+        target: tgt,
+      };
+    } else {
+      cameraGoalRef.current = {
+        pos: new THREE.Vector3(
+          tgt.x,
+          Math.max(dist * 0.82, 8),
+          tgt.z + Math.max(dist * 0.58, 5.5)
+        ),
+        target: tgt,
+      };
+    }
+  };
+
+  const hoveredTraining = hoveredSchool
+    ? trainingBySchoolId.get(hoveredSchool.school.id)
+    : undefined;
+
+  return (
+    <div className="relative h-full w-full overflow-hidden rounded-2xl border border-slate-200 bg-[#e8eef5] shadow-sm">
+      <div ref={mountRef} className="h-full w-full" />
+
+      {/* Top-left 3D Map Legend */}
+      <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/90 bg-white/92 px-3 py-2 text-[11px] font-semibold text-slate-700 shadow-xs backdrop-blur-xs">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 rotate-45 bg-[#C4161C]" />
+          Eğitim Tamamlandı
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 rounded-full bg-[#414042]" />
+          Eğitim Planlanıyor
+        </span>
+        <span className="hidden text-slate-400 sm:inline">
+          · İlçeye Tıkla: Filtrele | Sürükle: Kaydır | Tekerlek: Yakınlaş
+        </span>
+      </div>
+
+      {/* Top-right Hovered District Badge */}
+      {hoveredDistrict && (
+        <div className="pointer-events-none absolute top-3 right-3 rounded-xl border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-bold text-[#18181b] shadow-sm backdrop-blur-xs">
+          {hoveredDistrict}
+          <span className="ml-1.5 font-medium text-slate-500">
+            ({districtFilter === hoveredDistrict ? 'Tümünü göster' : 'Okulları gör'})
+          </span>
+        </div>
+      )}
+
+      {/* Bottom-right Map Toolbar */}
+      <div className="absolute right-3 bottom-3 flex items-center gap-1.5">
+        <div className="flex items-center overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-sm backdrop-blur-xs">
+          <button
+            type="button"
+            onClick={() => handleZoom(0.78)}
+            title="Yakınlaş"
+            className="p-2 text-slate-700 transition hover:bg-slate-100"
+          >
+            <ZoomIn className="h-4 w-4" />
+          </button>
+          <div className="h-4 w-px bg-slate-200" />
+          <button
+            type="button"
+            onClick={() => handleZoom(1.28)}
+            title="Uzaklaş"
+            className="p-2 text-slate-700 transition hover:bg-slate-100"
+          >
+            <ZoomOut className="h-4 w-4" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleToggleTopDown}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shadow-sm backdrop-blur-xs transition ${
+            isTopDown
+              ? 'border-[#C4161C] bg-[#C4161C] text-white'
+              : 'border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Compass className="h-3.5 w-3.5" />
+          {isTopDown ? '3D Açı' : 'Kuş Bakışı'}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleResetCamera}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm backdrop-blur-xs transition hover:bg-slate-50"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Sıfırla
+        </button>
+      </div>
+
+      {/* School Hover Tooltip */}
+      {hoveredSchool && (
+        <div
+          className="pointer-events-none absolute z-20 max-w-[240px] -translate-x-1/2 -translate-y-full rounded-xl border border-slate-200 bg-white/95 px-3 py-2 shadow-lg backdrop-blur-xs"
+          style={{
+            left: hoveredSchool.x,
+            top: Math.max(hoveredSchool.y - 14, 16),
+          }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wide text-[#C4161C]">
+            {hoveredSchool.school.district}
+          </div>
+          <div className="text-xs font-bold text-[#18181b] leading-snug">
+            {hoveredSchool.school.schoolName}
+          </div>
+          <div className="mt-1 text-[11px] font-medium text-slate-600">
+            {hoveredTraining
+              ? `${hoveredTraining.studentCount} öğrenci · ${hoveredTraining.date}`
+              : 'Henüz eğitim girilmedi'}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
