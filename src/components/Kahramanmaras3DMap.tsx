@@ -17,34 +17,31 @@ interface Kahramanmaras3DMapProps {
 
 const DISTRICTS = districtsRaw as DistrictGeo[];
 
-// Topographic elevation & cartographic palette inspired by Kahramanmaraş's real relief
-const DISTRICT_STYLE: Record<
-  string,
-  { height: number; color: string; hoverColor: string; activeColor: string }
-> = {
-  Nurhak: { height: 0.78, color: '#cbd5c0', hoverColor: '#dde7d2', activeColor: '#fecaca' },
-  Göksun: { height: 0.72, color: '#d0d9c8', hoverColor: '#e2eadb', activeColor: '#fecaca' },
-  Afşin: { height: 0.64, color: '#d8dfd1', hoverColor: '#e8eee2', activeColor: '#fecaca' },
-  Ekinözü: { height: 0.66, color: '#d5ddd0', hoverColor: '#e6ede1', activeColor: '#fecaca' },
-  Elbistan: { height: 0.56, color: '#e3e4d7', hoverColor: '#f0f1e6', activeColor: '#fecaca' },
-  Çağlayancerit: { height: 0.62, color: '#dadcd0', hoverColor: '#eaECE1', activeColor: '#fecaca' },
-  Andırın: { height: 0.54, color: '#d9e2d5', hoverColor: '#e8efe5', activeColor: '#fecaca' },
-  Onikişubat: { height: 0.44, color: '#ece7dc', hoverColor: '#f7f3eb', activeColor: '#fee2e2' },
-  Dulkadiroğlu: { height: 0.42, color: '#efe9dd', hoverColor: '#faf5ec', activeColor: '#fee2e2' },
-  Pazarcık: { height: 0.36, color: '#f2ece1', hoverColor: '#fbf7ef', activeColor: '#fee2e2' },
-  Türkoğlu: { height: 0.34, color: '#f4eee4', hoverColor: '#fcf8f2', activeColor: '#fee2e2' },
+// Topographic elevation inspired by Kahramanmaraş's real relief
+const DISTRICT_HEIGHT: Record<string, number> = {
+  Nurhak: 0.78,
+  Göksun: 0.72,
+  Afşin: 0.64,
+  Ekinözü: 0.66,
+  Elbistan: 0.56,
+  Çağlayancerit: 0.62,
+  Andırın: 0.54,
+  Onikişubat: 0.44,
+  Dulkadiroğlu: 0.42,
+  Pazarcık: 0.36,
+  Türkoğlu: 0.34,
 };
 
-function getDistrictStyle(name: string) {
-  return (
-    DISTRICT_STYLE[name] ?? {
-      height: 0.45,
-      color: '#ece7dc',
-      hoverColor: '#f7f3eb',
-      activeColor: '#fee2e2',
-    }
-  );
+function getDistrictHeight(name: string): number {
+  return DISTRICT_HEIGHT[name] ?? 0.45;
 }
+
+// One cream for every district, so only the red share stands out
+const DISTRICT_COLOR = '#ffefcb';
+const DISTRICT_HOVER_COLOR = '#fff9e8';
+const DISTRICT_ACTIVE_COLOR = '#fff5dc';
+const DISTRICT_DIMMED_COLOR = '#e6e2d3';
+const BACKGROUND_COLOR = '#a9e6e1';
 
 // Compute geographic bounding box center once for Kahramanmaraş
 function computeProjection() {
@@ -139,7 +136,7 @@ function getFillLine(district: DistrictGeo, share: number): { z: number; blend: 
 
 const FILL_COLOR = new THREE.Color('#C4161C');
 const FILL_HOVER_COLOR = new THREE.Color('#d92a30');
-const FILL_DIMMED_COLOR = new THREE.Color('#d99a9d');
+const FILL_DIMMED_COLOR = new THREE.Color('#e8aaa6');
 
 interface DistrictFill {
   lineZ: { value: number };
@@ -192,7 +189,7 @@ function getProvinceView(width: number, height: number, topDown: boolean) {
     d.rings.flatMap((ring) =>
       ring.flatMap(([lng, lat]) => {
         const [x, z] = PROJECTION.projectToWorld(lng, lat);
-        return [0, getDistrictStyle(d.name).height].map(
+        return [0, getDistrictHeight(d.name)].map(
           (y) => new THREE.Vector3(x, y - targetY, z)
         );
       })
@@ -410,8 +407,8 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const height = container.clientHeight || 540;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#e8eef5');
-    scene.fog = new THREE.Fog('#e8eef5', 30, 58);
+    scene.background = new THREE.Color(BACKGROUND_COLOR);
+    scene.fog = new THREE.Fog(BACKGROUND_COLOR, 30, 58);
 
     // North-up angled 3D architectural camera (no spinning left/right)
     const camera = new THREE.PerspectiveCamera(CAMERA_FOV, width / height, 0.1, 120);
@@ -446,11 +443,12 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     controls.update();
     controlsRef.current = controls;
 
-    // Warm studio & relief lighting
-    const hemiLight = new THREE.HemisphereLight('#ffffff', '#cbd5e1', 0.95);
+    // Warm studio & relief lighting. Together the lights add up to about PI on a flat surface,
+    // which shows the map colors as they are written instead of greyed out.
+    const hemiLight = new THREE.HemisphereLight('#ffffff', '#cbd5e1', 1.6);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight('#fffbeb', 1.15);
+    const dirLight = new THREE.DirectionalLight('#fffbeb', 1.95);
     dirLight.position.set(10, 20, 12);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.width = 1024;
@@ -469,7 +467,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const groundGeo = new THREE.PlaneGeometry(60, 60);
     groundGeo.rotateX(-Math.PI / 2);
     const groundMat = new THREE.MeshStandardMaterial({
-      color: '#dfe7f0',
+      color: BACKGROUND_COLOR,
       roughness: 0.95,
     });
     const ground = new THREE.Mesh(groundGeo, groundMat);
@@ -482,16 +480,16 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     // Build 11 Kahramanmaraş districts with topographic elevation & labels
     const mapRoot = new THREE.Group();
     const borderMat = new THREE.LineBasicMaterial({
-      color: '#64748b',
+      color: '#475569',
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.7,
     });
     disposables.push(borderMat);
 
     const districtPickMeshes: THREE.Mesh[] = [];
 
     DISTRICTS.forEach((dist) => {
-      const style = getDistrictStyle(dist.name);
+      const height = getDistrictHeight(dist.name);
       const shapes: THREE.Shape[] = [];
       for (const ring of dist.rings) {
         if (ring.length < 4) continue;
@@ -506,7 +504,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       if (shapes.length === 0) return;
 
       const geo = new THREE.ExtrudeGeometry(shapes, {
-        depth: style.height,
+        depth: height,
         bevelEnabled: true,
         bevelThickness: 0.035,
         bevelSize: 0.025,
@@ -514,7 +512,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       });
       geo.rotateX(-Math.PI / 2);
 
-      const baseColor = new THREE.Color(style.color);
+      const baseColor = new THREE.Color(DISTRICT_COLOR);
       const mat = new THREE.MeshStandardMaterial({
         color: baseColor.clone(),
         roughness: 0.72,
@@ -562,7 +560,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         dist.centroid[1]
       );
       const label = createDistrictLabelSprite(dist.name.toLocaleUpperCase('tr-TR'));
-      label.sprite.position.set(lx, style.height + 0.18, lz);
+      label.sprite.position.set(lx, height + 0.18, lz);
       dGroup.add(label.sprite);
 
       mapRoot.add(dGroup);
@@ -573,9 +571,9 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         centroidWorld: [lx, lz],
         targetY: 0,
         baseColor,
-        hoverColor: new THREE.Color(style.hoverColor),
-        activeColor: new THREE.Color(style.activeColor),
-        dimmedColor: new THREE.Color('#cbd5e1'),
+        hoverColor: new THREE.Color(DISTRICT_HOVER_COLOR),
+        activeColor: new THREE.Color(DISTRICT_ACTIVE_COLOR),
+        dimmedColor: new THREE.Color(DISTRICT_DIMMED_COLOR),
         fill,
         targetFill: emptyFill,
       });
@@ -832,7 +830,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         plannedListRef.current.forEach((s, idx) => {
           const pos = posMap.get(s.id);
           if (!pos) return;
-          const baseH = getDistrictStyle(s.district).height;
+          const baseH = getDistrictHeight(s.district);
           const lift = activeD === s.district ? 0.16 : 0;
           dummy.position.set(pos[0], baseH + PIN_BASE_OFFSET + lift, pos[1]);
           dummy.scale.setScalar(nextPinScale);
@@ -850,7 +848,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         trainedListRef.current.forEach((s, idx) => {
           const pos = posMap.get(s.id);
           if (!pos) return;
-          const baseH = getDistrictStyle(s.district).height;
+          const baseH = getDistrictHeight(s.district);
           const lift = activeD === s.district ? 0.16 : 0;
           dummy.position.set(pos[0], baseH + PIN_BASE_OFFSET + lift, pos[1]);
           dummy.scale.setScalar(nextPinScale);
@@ -956,7 +954,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
 
     planned.forEach((s, idx) => {
       const [wx, wz] = posMap.get(s.id) ?? PROJECTION.projectToWorld(s.lng, s.lat);
-      const baseH = getDistrictStyle(s.district).height;
+      const baseH = getDistrictHeight(s.district);
       const lift = districtFilter === s.district ? 0.16 : 0;
       dummy.position.set(wx, baseH + PIN_BASE_OFFSET + lift, wz);
       dummy.scale.setScalar(scale);
@@ -973,7 +971,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
 
     trained.forEach((s, idx) => {
       const [wx, wz] = posMap.get(s.id) ?? PROJECTION.projectToWorld(s.lng, s.lat);
-      const baseH = getDistrictStyle(s.district).height;
+      const baseH = getDistrictHeight(s.district);
       const lift = districtFilter === s.district ? 0.16 : 0;
       dummy.position.set(wx, baseH + PIN_BASE_OFFSET + lift, wz);
       dummy.scale.setScalar(scale);
@@ -1049,7 +1047,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const [wx, wz] =
       worldPositionsRef.current.get(found.id) ??
       PROJECTION.projectToWorld(found.lng, found.lat);
-    const baseH = getDistrictStyle(found.district).height;
+    const baseH = getDistrictHeight(found.district);
     const lift = districtFilter === found.district ? 0.16 : 0;
     ring.position.set(wx, baseH + PIN_BASE_OFFSET + 0.004 + lift, wz);
     ring.visible = true;
@@ -1105,7 +1103,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     : undefined;
 
   return (
-    <div className="relative h-full w-full overflow-hidden rounded-2xl border border-slate-200 bg-[#e8eef5] shadow-sm">
+    <div className="relative h-full w-full overflow-hidden rounded-2xl border border-slate-200 bg-[#a9e6e1] shadow-sm">
       <div ref={mountRef} className="h-full w-full" />
 
       {/* Top-left 3D Map Legend */}
@@ -1119,7 +1117,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
           Eğitim Planlanıyor
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 border border-slate-400 bg-linear-to-t from-[#C4161C] from-50% to-[#ece7dc] to-50%" />
+          <span className="h-2.5 w-2.5 border border-slate-400 bg-linear-to-t from-[#C4161C] from-50% to-[#ffefcb] to-50%" />
           Kırmızı Alan: Eğitim Alan Okul Oranı
         </span>
         <span className="hidden text-slate-400 sm:inline">
