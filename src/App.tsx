@@ -475,6 +475,7 @@ export function App() {
           <div className="h-[460px] lg:h-[clamp(640px,74vh,720px)]">
             <Kahramanmaras3DMap
               schools={filteredSchools}
+              allSchools={HIGH_SCHOOLS}
               trainings={trainings}
               selectedSchoolId={selectedSchoolId}
               districtFilter={districtFilter}

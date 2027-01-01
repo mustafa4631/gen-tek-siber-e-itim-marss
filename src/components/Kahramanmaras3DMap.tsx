@@ -6,7 +6,8 @@ import districtsRaw from '../data/kahramanmaras-districts.json';
 import { DistrictGeo, HighSchool, TrainingSession } from '../types';
 
 interface Kahramanmaras3DMapProps {
-  schools: HighSchool[];
+  schools: HighSchool[]; // pins to show, follows the list filters
+  allSchools: HighSchool[]; // full list, used for the district shares
   trainings: TrainingSession[];
   selectedSchoolId: string | null;
   districtFilter: string;
@@ -86,6 +87,93 @@ function computeProjection() {
 
 const PROJECTION = computeProjection();
 
+// Area of a ring south of the line y = limit (ring is clipped at the line, then shoelace)
+function areaSouthOf(ring: [number, number][], limit: number): number {
+  const clipped: [number, number][] = [];
+  ring.forEach(([x1, y1], i) => {
+    const [x2, y2] = ring[(i + 1) % ring.length];
+    if (y1 <= limit) clipped.push([x1, y1]);
+    if (y1 <= limit !== y2 <= limit) {
+      clipped.push([x1 + ((limit - y1) / (y2 - y1)) * (x2 - x1), limit]);
+    }
+  });
+  let doubled = 0;
+  clipped.forEach(([x1, y1], i) => {
+    const [x2, y2] = clipped[(i + 1) % clipped.length];
+    doubled += x1 * y2 - x2 * y1;
+  });
+  return Math.abs(doubled) / 2;
+}
+
+// Half width of the red-to-neutral blend, as a share of the district's north-south length
+const FILL_BLEND = 0.14;
+
+// World z of the line that leaves `share` (0-1) of the district's area on its south side,
+// and how far the colors blend into each other on both sides of that line
+function getFillLine(district: DistrictGeo, share: number): { z: number; blend: number } {
+  const rings = district.rings.map((ring) =>
+    ring.map(([lng, lat]) => PROJECTION.projectToShape(lng, lat))
+  );
+  const ys = rings.flat().map(([, y]) => y);
+  // The margin keeps the bevelled edge fully neutral at 0 and fully red at 1
+  const south = Math.min(...ys);
+  const north = Math.max(...ys);
+  let low = south - 0.05;
+  let high = north + 0.05;
+  if (share <= 0) return { z: -low, blend: 0 };
+  if (share >= 1) return { z: -high, blend: 0 };
+
+  const areaBelow = (y: number) =>
+    rings.reduce((sum, ring) => sum + areaSouthOf(ring, y), 0);
+  const wanted = areaBelow(high) * share;
+  for (let i = 0; i < 40; i++) {
+    const mid = (low + high) / 2;
+    if (areaBelow(mid) < wanted) low = mid;
+    else high = mid;
+  }
+  // The blend stays centred on the line and inside the district, so the share reads correctly
+  const line = (low + high) / 2;
+  const blend = Math.min((north - south) * FILL_BLEND, line - south, north - line);
+  return { z: -line, blend };
+}
+
+const FILL_COLOR = new THREE.Color('#C4161C');
+const FILL_HOVER_COLOR = new THREE.Color('#d92a30');
+const FILL_DIMMED_COLOR = new THREE.Color('#d99a9d');
+
+interface DistrictFill {
+  lineZ: { value: number };
+  blend: { value: number };
+  color: { value: THREE.Color };
+}
+
+// Paints the part of the district south of the fill line in the fill color
+function addDistrictFill(material: THREE.MeshStandardMaterial, fill: DistrictFill) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.fillLineZ = fill.lineZ;
+    shader.uniforms.fillBlend = fill.blend;
+    shader.uniforms.fillColor = fill.color;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vMapZ;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMapZ = position.z;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying float vMapZ;\nuniform float fillLineZ;\nuniform float fillBlend;\nuniform vec3 fillColor;'
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float fillEdge = max(fillBlend, max(fwidth(vMapZ), 1e-5));
+        diffuseColor.rgb = mix(
+          diffuseColor.rgb,
+          fillColor,
+          smoothstep(fillLineZ - fillEdge, fillLineZ + fillEdge, vMapZ)
+        );`
+      );
+  };
+}
+
 const CAMERA_FOV = 40;
 const MAX_CAMERA_DISTANCE = 32;
 
@@ -160,12 +248,9 @@ function computeSchoolPositions(
   );
 }
 
-function createDistrictLabelSprite(text: string): {
-  sprite: THREE.Sprite;
-  texture: THREE.CanvasTexture;
-  material: THREE.SpriteMaterial;
-} {
-  const canvas = document.createElement('canvas');
+function drawDistrictLabel(sprite: THREE.Sprite, text: string) {
+  const texture = sprite.material.map as THREE.CanvasTexture;
+  const canvas = texture.image as HTMLCanvasElement;
   const dpr = 2;
   const fontSize = 26;
   const ctx = canvas.getContext('2d')!;
@@ -192,7 +277,22 @@ function createDistrictLabelSprite(text: string): {
   ctx.textBaseline = 'middle';
   ctx.fillText(text, w / 2, h / 2 + 1);
 
-  const texture = new THREE.CanvasTexture(canvas);
+  // The canvas size follows the text, so the old GPU texture cannot be reused
+  texture.dispose();
+  texture.needsUpdate = true;
+
+  const worldScale = 0.0085;
+  sprite.scale.set(w * worldScale, h * worldScale, 1);
+  sprite.userData.baseScaleX = w * worldScale;
+  sprite.userData.baseScaleY = h * worldScale;
+}
+
+function createDistrictLabelSprite(text: string): {
+  sprite: THREE.Sprite;
+  texture: THREE.CanvasTexture;
+  material: THREE.SpriteMaterial;
+} {
+  const texture = new THREE.CanvasTexture(document.createElement('canvas'));
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
 
@@ -204,17 +304,15 @@ function createDistrictLabelSprite(text: string): {
   });
 
   const sprite = new THREE.Sprite(material);
-  const worldScale = 0.0085;
-  sprite.scale.set(w * worldScale, h * worldScale, 1);
-  sprite.userData.baseScaleX = w * worldScale;
-  sprite.userData.baseScaleY = h * worldScale;
   sprite.renderOrder = 10;
+  drawDistrictLabel(sprite, text);
 
   return { sprite, texture, material };
 }
 
 export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
   schools,
+  allSchools,
   trainings,
   selectedSchoolId,
   districtFilter,
@@ -253,6 +351,18 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     return map;
   }, [trainings]);
 
+  // Live school counts per district. A school with several trainings counts once.
+  const districtCounts = useMemo(() => {
+    const counts = new Map<string, { trained: number; total: number }>();
+    for (const s of allSchools) {
+      const count = counts.get(s.district) ?? { trained: 0, total: 0 };
+      count.total += 1;
+      if (trainingBySchoolId.has(s.id)) count.trained += 1;
+      counts.set(s.district, count);
+    }
+    return counts;
+  }, [allSchools, trainingBySchoolId]);
+
   // Instance-index -> school mapping for fast raycasting
   const plannedListRef = useRef<HighSchool[]>([]);
   const trainedListRef = useRef<HighSchool[]>([]);
@@ -262,6 +372,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
   const plannedHeadRef = useRef<THREE.InstancedMesh | null>(null);
   const trainedStemRef = useRef<THREE.InstancedMesh | null>(null);
   const trainedHeadRef = useRef<THREE.InstancedMesh | null>(null);
+  const trainedOutlineRef = useRef<THREE.InstancedMesh | null>(null);
 
   const districtGroupsRef = useRef<
     Map<
@@ -276,6 +387,8 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         hoverColor: THREE.Color;
         activeColor: THREE.Color;
         dimmedColor: THREE.Color;
+        fill: DistrictFill;
+        targetFill: { z: number; blend: number };
       }
     >
   >(new Map());
@@ -407,6 +520,13 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         roughness: 0.72,
         metalness: 0.05,
       });
+      const emptyFill = getFillLine(dist, 0);
+      const fill: DistrictFill = {
+        lineZ: { value: emptyFill.z },
+        blend: { value: emptyFill.blend },
+        color: { value: FILL_COLOR.clone() },
+      };
+      addDistrictFill(mat, fill);
 
       // Architectural dark plinth base under each district for crisp relief depth
       const plinthGeo = new THREE.ExtrudeGeometry(shapes, {
@@ -441,7 +561,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         dist.centroid[0],
         dist.centroid[1]
       );
-      const label = createDistrictLabelSprite(dist.name.toUpperCase());
+      const label = createDistrictLabelSprite(dist.name.toLocaleUpperCase('tr-TR'));
       label.sprite.position.set(lx, style.height + 0.18, lz);
       dGroup.add(label.sprite);
 
@@ -456,6 +576,8 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         hoverColor: new THREE.Color(style.hoverColor),
         activeColor: new THREE.Color(style.activeColor),
         dimmedColor: new THREE.Color('#cbd5e1'),
+        fill,
+        targetFill: emptyFill,
       });
 
       disposables.push(geo, mat, plinthGeo, plinthMat, edges, label.texture, label.material);
@@ -516,7 +638,23 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     scene.add(trainedHead);
     trainedHeadRef.current = trainedHead;
 
+    // White outline, so the red heads stay visible on the red part of a district
+    const trainedOutlineGeo = new THREE.OctahedronGeometry(0.115, 0);
+    trainedOutlineGeo.translate(0, 0.39, 0);
+    const trainedOutlineMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      side: THREE.BackSide,
+    });
+    const trainedOutline = new THREE.InstancedMesh(trainedOutlineGeo, trainedOutlineMat, 300);
+    trainedOutline.instanceMatrix = trainedHead.instanceMatrix;
+    trainedOutline.frustumCulled = false;
+    trainedOutline.count = 0;
+    scene.add(trainedOutline);
+    trainedOutlineRef.current = trainedOutline;
+
     disposables.push(
+      trainedOutlineGeo,
+      trainedOutlineMat,
       plannedStemGeo,
       plannedStemMat,
       plannedHeadGeo,
@@ -531,7 +669,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const ringGeo = new THREE.RingGeometry(0.14, 0.22, 28);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
-      color: '#C4161C',
+      color: '#18181b', // visible on both the red and the neutral part of a district
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.9,
@@ -751,6 +889,13 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         const mat = entry.mesh.material as THREE.MeshStandardMaterial;
         mat.color.lerp(targetColor, 0.14);
 
+        entry.fill.color.value.lerp(
+          isDimmed ? FILL_DIMMED_COLOR : isHover && !isActive ? FILL_HOVER_COLOR : FILL_COLOR,
+          0.14
+        );
+        entry.fill.lineZ.value += (entry.targetFill.z - entry.fill.lineZ.value) * 0.1;
+        entry.fill.blend.value += (entry.targetFill.blend - entry.fill.blend.value) * 0.1;
+
         const bx = (entry.label.userData.baseScaleX as number) || 1.2;
         const by = (entry.label.userData.baseScaleY as number) || 0.3;
         entry.label.scale.set(bx * labelFactor, by * labelFactor, 1);
@@ -838,11 +983,26 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     });
     tStem.count = Math.min(trained.length, 300);
     tHead.count = tStem.count;
+    if (trainedOutlineRef.current) trainedOutlineRef.current.count = tStem.count;
     tStem.instanceMatrix.needsUpdate = true;
     tHead.instanceMatrix.needsUpdate = true;
     tStem.computeBoundingSphere();
     tHead.computeBoundingSphere();
   }, [schools, trainingBySchoolId, districtFilter]);
+
+  // Sync each district's red share and label count with the trainings and the school list
+  useEffect(() => {
+    for (const dist of DISTRICTS) {
+      const entry = districtGroupsRef.current.get(dist.name);
+      if (!entry) continue;
+      const { trained, total } = districtCounts.get(dist.name) ?? { trained: 0, total: 0 };
+      entry.targetFill = getFillLine(dist, total > 0 ? trained / total : 0);
+      drawDistrictLabel(
+        entry.label,
+        `${dist.name.toLocaleUpperCase('tr-TR')} ${trained}/${total}`
+      );
+    }
+  }, [districtCounts]);
 
   const showProvince = (topDown: boolean) => {
     const container = mountRef.current;
@@ -957,6 +1117,10 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-[#414042]" />
           Eğitim Planlanıyor
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 border border-slate-400 bg-linear-to-t from-[#C4161C] from-50% to-[#ece7dc] to-50%" />
+          Kırmızı Alan: Eğitim Alan Okul Oranı
         </span>
         <span className="hidden text-slate-400 sm:inline">
           · İlçeye Tıkla: Filtrele | Sürükle: Kaydır | Tekerlek: Yakınlaş
