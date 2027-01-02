@@ -86,36 +86,25 @@ function computeProjection() {
 
 const PROJECTION = computeProjection();
 
-// Deterministic golden-angle spiral de-overlapping in world space so city-center schools never stack on the same pixel
-function computeDeoverlappedPositions(
-  schools: HighSchool[],
-  minDist = 0.2
+// Closest the camera may get. Pins stand on the schools' exact coordinates, so neighbouring
+// schools in the city centre only separate when zoomed in this far.
+const MIN_CAMERA_DISTANCE = 1;
+
+// Just above the 0.035 bevel of the district surface, so tiny pins are not buried when zoomed in
+const PIN_BASE_OFFSET = 0.036;
+
+// Pins shrink with the camera distance, so they keep a steady size on screen
+function getPinScale(cameraDistance: number): number {
+  return THREE.MathUtils.clamp(cameraDistance / 15, 0.04, 1.05);
+}
+
+// Exact world position of every school, with no shifting
+function computeSchoolPositions(
+  schools: HighSchool[]
 ): Map<string, [number, number]> {
-  const placed: Array<{ id: string; x: number; z: number }> = [];
-  const result = new Map<string, [number, number]>();
-
-  for (const s of schools) {
-    const [bx, bz] = PROJECTION.projectToWorld(s.lng, s.lat);
-    let x = bx;
-    let z = bz;
-    let step = 0;
-    const goldenAngle = 2.39996323;
-
-    while (
-      step < 48 &&
-      placed.some((p) => Math.hypot(p.x - x, p.z - z) < minDist)
-    ) {
-      step++;
-      const r = minDist * 0.65 * Math.sqrt(step);
-      const theta = step * goldenAngle;
-      x = bx + r * Math.cos(theta);
-      z = bz + r * Math.sin(theta);
-    }
-
-    placed.push({ id: s.id, x, z });
-    result.set(s.id, [x, z]);
-  }
-  return result;
+  return new Map(
+    schools.map((s) => [s.id, PROJECTION.projectToWorld(s.lng, s.lat)])
+  );
 }
 
 function createDistrictLabelSprite(text: string): {
@@ -186,12 +175,15 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
   const onSelectSchoolRef = useRef(onSelectSchool);
   const onSelectDistrictRef = useRef(onSelectDistrict);
   const districtFilterRef = useRef(districtFilter);
+  const selectedSchoolIdRef = useRef(selectedSchoolId);
   onSelectSchoolRef.current = onSelectSchool;
   onSelectDistrictRef.current = onSelectDistrict;
   districtFilterRef.current = districtFilter;
+  selectedSchoolIdRef.current = selectedSchoolId;
 
   const [hoveredSchool, setHoveredSchool] = useState<{
     school: HighSchool;
+    overlapCount: number;
     x: number;
     y: number;
   } | null>(null);
@@ -281,7 +273,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       MIDDLE: THREE.MOUSE.DOLLY,
       RIGHT: THREE.MOUSE.PAN,
     };
-    controls.minDistance = 6;
+    controls.minDistance = MIN_CAMERA_DISTANCE;
     controls.maxDistance = 30;
     controls.target.set(0, 0.35, 0);
     controls.update();
@@ -542,13 +534,18 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
 
       if (schoolTargets.length > 0) {
         const sHits = raycaster.intersectObjects(schoolTargets, false);
-        if (sHits.length > 0 && sHits[0].instanceId !== undefined) {
-          const hit = sHits[0];
+        // Pins of neighbouring schools can overlap, so collect every school under the pointer
+        const hitSchools = new Set<HighSchool>();
+        for (const hit of sHits) {
+          if (hit.instanceId === undefined) continue;
           const school =
             hit.object === trainedHead
-              ? trainedListRef.current[hit.instanceId!]
-              : plannedListRef.current[hit.instanceId!];
-          if (school) return { type: 'school' as const, school };
+              ? trainedListRef.current[hit.instanceId]
+              : plannedListRef.current[hit.instanceId];
+          if (school) hitSchools.add(school);
+        }
+        if (hitSchools.size > 0) {
+          return { type: 'school' as const, schools: [...hitSchools] };
         }
       }
 
@@ -572,7 +569,11 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       const hit = raycastScene(e.clientX, e.clientY);
       if (!hit) return;
       if (hit.type === 'school') {
-        onSelectSchoolRef.current(hit.school.id);
+        // Clicking the same spot again moves on to the next overlapping school
+        const current = hit.schools.findIndex(
+          (s) => s.id === selectedSchoolIdRef.current
+        );
+        onSelectSchoolRef.current(hit.schools[(current + 1) % hit.schools.length].id);
       } else if (hit.type === 'district') {
         const next =
           districtFilterRef.current === hit.districtName
@@ -593,13 +594,14 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       if (hit?.type === 'school') {
         renderer.domElement.style.cursor = 'pointer';
         setHoveredSchool({
-          school: hit.school,
+          school: hit.schools[0],
+          overlapCount: hit.schools.length - 1,
           x: e.clientX - rect.left,
           y: e.clientY - rect.top,
         });
-        if (hoveredDistrictRef.current !== hit.school.district) {
-          hoveredDistrictRef.current = hit.school.district;
-          setHoveredDistrict(hit.school.district);
+        if (hoveredDistrictRef.current !== hit.schools[0].district) {
+          hoveredDistrictRef.current = hit.schools[0].district;
+          setHoveredDistrict(hit.schools[0].district);
         }
       } else if (hit?.type === 'district') {
         renderer.domElement.style.cursor = 'pointer';
@@ -656,13 +658,13 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
 
       controls.update();
 
-      // Adaptive label & pin scaling based on camera distance so city-center pins never clump
+      // Adaptive label & pin scaling based on camera distance so close schools separate when zooming in
       const camDist = camera.position.distanceTo(controls.target);
       const labelFactor = THREE.MathUtils.clamp(camDist / 18, 0.38, 1.05);
       const labelOpacity = THREE.MathUtils.clamp((camDist - 6.5) / 5, 0.35, 0.95);
-      const nextPinScale = THREE.MathUtils.clamp(camDist / 15, 0.48, 1.05);
+      const nextPinScale = getPinScale(camDist);
 
-      if (Math.abs(nextPinScale - pinScaleRef.current) > 0.015) {
+      if (Math.abs(nextPinScale / pinScaleRef.current - 1) > 0.015) {
         pinScaleRef.current = nextPinScale;
         const posMap = worldPositionsRef.current;
         const activeD = districtFilterRef.current;
@@ -672,7 +674,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
           if (!pos) return;
           const baseH = getDistrictStyle(s.district).height;
           const lift = activeD === s.district ? 0.16 : 0;
-          dummy.position.set(pos[0], baseH + 0.03 + lift, pos[1]);
+          dummy.position.set(pos[0], baseH + PIN_BASE_OFFSET + lift, pos[1]);
           dummy.scale.setScalar(nextPinScale);
           dummy.updateMatrix();
           plannedStem.setMatrixAt(idx, dummy.matrix);
@@ -681,6 +683,8 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         if (plannedStem.count > 0) {
           plannedStem.instanceMatrix.needsUpdate = true;
           plannedHead.instanceMatrix.needsUpdate = true;
+          plannedStem.computeBoundingSphere();
+          plannedHead.computeBoundingSphere();
         }
 
         trainedListRef.current.forEach((s, idx) => {
@@ -688,7 +692,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
           if (!pos) return;
           const baseH = getDistrictStyle(s.district).height;
           const lift = activeD === s.district ? 0.16 : 0;
-          dummy.position.set(pos[0], baseH + 0.03 + lift, pos[1]);
+          dummy.position.set(pos[0], baseH + PIN_BASE_OFFSET + lift, pos[1]);
           dummy.scale.setScalar(nextPinScale);
           dummy.updateMatrix();
           trainedStem.setMatrixAt(idx, dummy.matrix);
@@ -697,6 +701,8 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         if (trainedStem.count > 0) {
           trainedStem.instanceMatrix.needsUpdate = true;
           trainedHead.instanceMatrix.needsUpdate = true;
+          trainedStem.computeBoundingSphere();
+          trainedHead.computeBoundingSphere();
         }
       }
 
@@ -709,7 +715,8 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
         const isHover = name === hoverD;
         const isDimmed = activeD !== 'Tümü' && name !== activeD;
 
-        entry.targetY = isActive ? 0.16 : isHover ? 0.08 : 0;
+        // Hover lift shrinks with the pins, otherwise the raised surface would cover them up close
+        entry.targetY = isActive ? 0.16 : isHover ? 0.08 * pinScaleRef.current : 0;
         entry.group.position.y += (entry.targetY - entry.group.position.y) * 0.16;
 
         const targetColor = isActive
@@ -732,7 +739,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
 
       if (selectRing.visible) {
         const s = 1 + Math.sin(clock.getElapsedTime() * 4.5) * 0.18;
-        selectRing.scale.set(s, s, 1);
+        selectRing.scale.setScalar(s * pinScaleRef.current);
       }
 
       renderer.render(scene, camera);
@@ -755,7 +762,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     };
   }, []);
 
-  // Sync InstancedMesh transforms with spiral de-overlapping
+  // Sync InstancedMesh transforms at the exact school positions
   useEffect(() => {
     const pStem = plannedStemRef.current;
     const pHead = plannedHeadRef.current;
@@ -763,7 +770,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const tHead = trainedHeadRef.current;
     if (!pStem || !pHead || !tStem || !tHead) return;
 
-    const posMap = computeDeoverlappedPositions(schools, 0.22);
+    const posMap = computeSchoolPositions(schools);
     worldPositionsRef.current = posMap;
 
     const planned: HighSchool[] = [];
@@ -784,7 +791,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       const [wx, wz] = posMap.get(s.id) ?? PROJECTION.projectToWorld(s.lng, s.lat);
       const baseH = getDistrictStyle(s.district).height;
       const lift = districtFilter === s.district ? 0.16 : 0;
-      dummy.position.set(wx, baseH + 0.03 + lift, wz);
+      dummy.position.set(wx, baseH + PIN_BASE_OFFSET + lift, wz);
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
       pStem.setMatrixAt(idx, dummy.matrix);
@@ -794,13 +801,14 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     pHead.count = pStem.count;
     pStem.instanceMatrix.needsUpdate = true;
     pHead.instanceMatrix.needsUpdate = true;
+    pStem.computeBoundingSphere();
     pHead.computeBoundingSphere();
 
     trained.forEach((s, idx) => {
       const [wx, wz] = posMap.get(s.id) ?? PROJECTION.projectToWorld(s.lng, s.lat);
       const baseH = getDistrictStyle(s.district).height;
       const lift = districtFilter === s.district ? 0.16 : 0;
-      dummy.position.set(wx, baseH + 0.03 + lift, wz);
+      dummy.position.set(wx, baseH + PIN_BASE_OFFSET + lift, wz);
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
       tStem.setMatrixAt(idx, dummy.matrix);
@@ -810,6 +818,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     tHead.count = tStem.count;
     tStem.instanceMatrix.needsUpdate = true;
     tHead.instanceMatrix.needsUpdate = true;
+    tStem.computeBoundingSphere();
     tHead.computeBoundingSphere();
   }, [schools, trainingBySchoolId, districtFilter]);
 
@@ -853,11 +862,11 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
       PROJECTION.projectToWorld(found.lng, found.lat);
     const baseH = getDistrictStyle(found.district).height;
     const lift = districtFilter === found.district ? 0.16 : 0;
-    ring.position.set(wx, baseH + 0.055 + lift, wz);
+    ring.position.set(wx, baseH + PIN_BASE_OFFSET + 0.004 + lift, wz);
     ring.visible = true;
 
-    const dy = isTopDown ? 10.5 : 7.5;
-    const dz = isTopDown ? 0.6 : 5.4;
+    const dy = isTopDown ? 3 : 2.45;
+    const dz = isTopDown ? 0.17 : 1.75;
     cameraGoalRef.current = {
       pos: new THREE.Vector3(wx, dy, wz + dz),
       target: new THREE.Vector3(wx, baseH + lift, wz),
@@ -879,7 +888,7 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const tgt = controlsRef.current.target;
     const offset = cam.position.clone().sub(tgt).multiplyScalar(factor);
     const len = offset.length();
-    if (len < 5.5 || len > 31) return;
+    if (len < MIN_CAMERA_DISTANCE || len > 31) return;
     cameraGoalRef.current = {
       pos: tgt.clone().add(offset),
       target: tgt.clone(),
@@ -1007,6 +1016,11 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
               ? `${hoveredTraining.studentCount} öğrenci · ${hoveredTraining.date}`
               : 'Henüz eğitim girilmedi'}
           </div>
+          {hoveredSchool.overlapCount > 0 && (
+            <div className="mt-1 text-[11px] font-semibold text-[#C4161C]">
+              +{hoveredSchool.overlapCount} okul daha burada · Yakınlaş veya tekrar tıkla
+            </div>
+          )}
         </div>
       )}
     </div>
