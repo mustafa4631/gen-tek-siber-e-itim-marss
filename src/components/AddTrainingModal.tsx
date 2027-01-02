@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Calendar, Users, School, ShieldCheck, Search } from 'lucide-react';
+import { X, Calendar, Users, School, ShieldCheck, Search, BookOpen } from 'lucide-react';
+import { CURRICULUM_UNITS } from '../data/curriculum-units';
 import { HighSchool, TrainingSession } from '../types';
 
 interface AddTrainingModalProps {
   isOpen: boolean;
   schools: HighSchool[];
   preselectedSchool: HighSchool | null;
+  preselectedUnit?: string | null;
   editingTraining: TrainingSession | null;
   onClose: () => void;
   onSave: (training: Omit<TrainingSession, 'id'>, existingId?: string) => void;
@@ -15,6 +17,7 @@ export const AddTrainingModal: React.FC<AddTrainingModalProps> = ({
   isOpen,
   schools,
   preselectedSchool,
+  preselectedUnit,
   editingTraining,
   onClose,
   onSave,
@@ -24,6 +27,7 @@ export const AddTrainingModal: React.FC<AddTrainingModalProps> = ({
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [studentCount, setStudentCount] = useState('');
   const [trainerName, setTrainerName] = useState('');
+  const [selectedUnits, setSelectedUnits] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
 
   useEffect(() => {
@@ -34,6 +38,7 @@ export const AddTrainingModal: React.FC<AddTrainingModalProps> = ({
       setDate(editingTraining.date);
       setStudentCount(String(editingTraining.studentCount));
       setTrainerName(editingTraining.trainerName ?? '');
+      setSelectedUnits(editingTraining.units ?? []);
       setNotes(editingTraining.notes ?? '');
     } else if (preselectedSchool) {
       setSelectedSchoolId(preselectedSchool.id);
@@ -41,6 +46,7 @@ export const AddTrainingModal: React.FC<AddTrainingModalProps> = ({
       setDate(new Date().toISOString().slice(0, 10));
       setStudentCount('');
       setTrainerName('');
+      setSelectedUnits(preselectedUnit ? [preselectedUnit] : []);
       setNotes('');
     } else {
       setSelectedSchoolId('');
@@ -48,9 +54,10 @@ export const AddTrainingModal: React.FC<AddTrainingModalProps> = ({
       setDate(new Date().toISOString().slice(0, 10));
       setStudentCount('');
       setTrainerName('');
+      setSelectedUnits(preselectedUnit ? [preselectedUnit] : []);
       setNotes('');
     }
-  }, [preselectedSchool, editingTraining, isOpen]);
+  }, [preselectedSchool, preselectedUnit, editingTraining, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -94,6 +101,7 @@ export const AddTrainingModal: React.FC<AddTrainingModalProps> = ({
         date,
         studentCount: parsedCount,
         trainerName: trainerName.trim() || undefined,
+        units: selectedUnits.length > 0 ? selectedUnits : undefined,
         notes: notes.trim() || undefined,
         lat: activeSchool.lat,
         lng: activeSchool.lng,
@@ -256,6 +264,38 @@ export const AddTrainingModal: React.FC<AddTrainingModalProps> = ({
               placeholder="Eğitimi veren akran öğrenciler veya danışman"
               className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#C4161C] focus:ring-2 focus:ring-[#C4161C]/15"
             />
+          </div>
+
+          <div>
+            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+              <BookOpen className="h-3.5 w-3.5 text-[#C4161C]" />
+              Anlatılan Eğitim Üniteleri
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {CURRICULUM_UNITS.map((u) => {
+                const active = selectedUnits.includes(u.title);
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() =>
+                      setSelectedUnits((prev) =>
+                        active
+                          ? prev.filter((t) => t !== u.title)
+                          : [...prev, u.title]
+                      )
+                    }
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? 'border-[#C4161C] bg-[#C4161C] text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {u.code} · {u.title}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div>

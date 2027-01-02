@@ -318,7 +318,34 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     ground.receiveShadow = true;
     scene.add(ground);
 
-    const disposables: Array<{ dispose: () => void }> = [groundGeo, groundMat];
+    // Subtle floating cyber-ecosystem particles around Kahramanmaraş (1 draw call)
+    const particleCount = 120;
+    const particlePositions = new Float32Array(particleCount * 3);
+    for (let i = 0; i < particleCount; i++) {
+      particlePositions[i * 3] = (Math.random() - 0.5) * 24;
+      particlePositions[i * 3 + 1] = 0.9 + Math.random() * 4.2;
+      particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 20;
+    }
+    const particleGeo = new THREE.BufferGeometry();
+    particleGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(particlePositions, 3)
+    );
+    const particleMat = new THREE.PointsMaterial({
+      color: '#C4161C',
+      size: 0.065,
+      transparent: true,
+      opacity: 0.28,
+    });
+    const particles = new THREE.Points(particleGeo, particleMat);
+    scene.add(particles);
+
+    const disposables: Array<{ dispose: () => void }> = [
+      groundGeo,
+      groundMat,
+      particleGeo,
+      particleMat,
+    ];
 
     // Build 11 Kahramanmaraş districts with topographic elevation & labels
     const mapRoot = new THREE.Group();
@@ -612,6 +639,11 @@ export const Kahramanmaras3DMap: React.FC<Kahramanmaras3DMapProps> = ({
     const dummy = new THREE.Object3D();
     const animate = () => {
       animId = requestAnimationFrame(animate);
+      const elapsed = clock.getElapsedTime();
+
+      // Gentle ambient particle drift
+      particles.position.y = Math.sin(elapsed * 0.6) * 0.14;
+      particles.rotation.y = elapsed * 0.012;
 
       // Smooth fly-to when a district is clicked
       if (cameraGoalRef.current) {

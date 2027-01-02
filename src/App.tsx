@@ -13,10 +13,13 @@ import {
   CheckCircle2,
   Info,
   Pencil,
+  BookOpen,
 } from 'lucide-react';
 import { Kahramanmaras3DMap } from './components/Kahramanmaras3DMap';
 import { AddTrainingModal } from './components/AddTrainingModal';
 import { GenctekInfoModal } from './components/GenctekInfoModal';
+import { CurriculumCatalogModal } from './components/CurriculumCatalogModal';
+import { CURRICULUM_UNITS } from './data/curriculum-units';
 import highSchoolsRaw from './data/kahramanmaras-highschools.json';
 import { KAHRAMANMARAS_DISTRICTS } from './data/kahramanmaras';
 import { HighSchool, TrainingSession } from './types';
@@ -81,7 +84,9 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isInfoOpen, setIsInfoOpen] = useState(false);
+  const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [modalPreselect, setModalPreselect] = useState<HighSchool | null>(null);
+  const [preselectedUnit, setPreselectedUnit] = useState<string | null>(null);
   const [editingTraining, setEditingTraining] = useState<TrainingSession | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -281,11 +286,23 @@ export function App() {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => setIsCatalogOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#C4161C]/25 bg-red-50/60 px-3 py-2 text-xs font-bold text-[#C4161C] transition hover:bg-red-100/70"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Ünite Kataloğu</span>
+              <span className="rounded-full bg-[#C4161C] px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                {CURRICULUM_UNITS.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsInfoOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <Info className="h-3.5 w-3.5 text-[#C4161C]" />
-              <span className="hidden sm:inline">GençTek Nedir?</span>
+              <span className="hidden md:inline">GençTek Nedir?</span>
             </button>
 
             <input
@@ -523,6 +540,18 @@ export function App() {
                         <span>Akran Ekip: {selectedTraining.trainerName}</span>
                       )}
                     </div>
+                    {selectedTraining.units && selectedTraining.units.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {selectedTraining.units.map((u) => (
+                          <span
+                            key={u}
+                            className="rounded-md bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-[#C4161C] ring-1 ring-[#C4161C]/20"
+                          >
+                            {u}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {selectedTraining.notes && (
                       <p className="text-xs text-slate-500">
                         {selectedTraining.notes}
@@ -694,10 +723,12 @@ export function App() {
         isOpen={isModalOpen}
         schools={HIGH_SCHOOLS}
         preselectedSchool={modalPreselect}
+        preselectedUnit={preselectedUnit}
         editingTraining={editingTraining}
         onClose={() => {
           setIsModalOpen(false);
           setEditingTraining(null);
+          setPreselectedUnit(null);
         }}
         onSave={handleSaveTraining}
       />
@@ -705,6 +736,17 @@ export function App() {
       <GenctekInfoModal
         isOpen={isInfoOpen}
         onClose={() => setIsInfoOpen(false)}
+      />
+
+      <CurriculumCatalogModal
+        isOpen={isCatalogOpen}
+        onClose={() => setIsCatalogOpen(false)}
+        onUseUnitInTraining={(unitTitle) => {
+          setEditingTraining(null);
+          setModalPreselect(selectedSchool);
+          setPreselectedUnit(unitTitle);
+          setIsModalOpen(true);
+        }}
       />
     </div>
   );

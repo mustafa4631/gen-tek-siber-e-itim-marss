@@ -21,7 +21,19 @@ export interface TrainingSession {
   date: string; // YYYY-MM-DD
   studentCount: number;
   trainerName?: string;
+  units?: string[];
   notes?: string;
   lat: number;
   lng: number;
+}
+
+export interface CurriculumUnit {
+  id: string;
+  code: string;
+  title: string;
+  level: 'Temel' | 'Orta' | 'İleri';
+  durationMinutes: number;
+  summary: string;
+  topics: string[];
+  accentColor: string;
 }
